@@ -19,7 +19,7 @@ jobs:
       - name: Install jank (ClojureNative)
         run: |
           brew install jank-lang/jank/jank
-          jank --version
+          jank print-binary-version
           jank check-health || true
 
       - name: Run unit tests
