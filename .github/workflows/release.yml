@@ -1,0 +1,49 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos-arm64:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install jank (ClojureNative)
+        run: |
+          brew install jank-lang/jank/jank
+          jank --version
+          jank check-health || true
+
+      - name: Build self-contained release archive
+        run: SIGN_IDENTITY=- ./build.sh release
+
+      - name: Verify bundle signature and linkage
+        run: |
+          codesign --verify --deep --strict --verbose=2 build/WifiTool.app
+          otool -L build/WifiTool.app/Contents/MacOS/wifitool build/WifiTool.app/Contents/Frameworks/*.dylib
+          ./build/WifiTool.app/Contents/MacOS/wifitool --help
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: WifiTool-macos-arm64
+          path: |
+            build/WifiTool-macos-arm64.zip
+            build/WifiTool-macos-arm64.zip.sha256
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            build/WifiTool-macos-arm64.zip
+            build/WifiTool-macos-arm64.zip.sha256

@@ -11,12 +11,37 @@ Starting in macOS 14.4+, Apple treats Wi-Fi SSIDs and BSSIDs as location data. B
 
 `build.sh` compiles the native bridge, AOT-compiles `wifitool.main` into a standalone static-runtime binary, wraps it into `build/WifiTool.app` with `resources/Info.plist`, and signs it with your local `Apple Development` identity (falling back to ad-hoc `-` if none is available).
 
+## Downloading a Release
+
+Prebuilt Apple Silicon (`arm64`) macOS release archives (`WifiTool-macos-arm64.zip`) bundle all required runtime libraries inside `WifiTool.app/Contents/Frameworks` so `jank` does not need to be installed.
+
+Because release binaries are ad-hoc signed without paid Apple notarization, clear macOS's download quarantine flag after extracting:
+
+```bash
+ditto -x -k WifiTool-macos-arm64.zip .
+xattr -dr com.apple.quarantine WifiTool.app
+./WifiTool.app/Contents/MacOS/wifitool
+```
+
 ## Build & Run
 
-Build the signed app bundle:
+Build the self-contained signed app bundle:
 
 ```bash
 ./build.sh
+```
+
+Package a portable ad-hoc-signed release zip (`build/WifiTool-macos-arm64.zip` + `.sha256`):
+
+```bash
+./build.sh release
+```
+
+Pushing a version tag triggers `.github/workflows/release.yml` to build and attach the release archive automatically:
+
+```bash
+git tag v0.1.0
+git push origin v0.1.0
 ```
 
 Run a single scan (from inside the `.app` bundle so macOS prompts for Location Services and returns unredacted SSIDs/BSSIDs):
