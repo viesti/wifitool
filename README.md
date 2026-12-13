@@ -2,6 +2,9 @@
 
 A macOS Wi-Fi signal-strength debugging tool written in **jank (ClojureNative)** using a small Objective-C++ (`CoreWLAN` + `CoreLocation`) bridge.
 
+<img width="817" height="258" alt="file-40d2ffcc7a7676410162a7ec6c3aff1c" src="https://github.com/user-attachments/assets/caa1b0a1-86f4-430e-b962-e2c34cf8559e" />
+
+
 ## Why a `.app` bundle?
 
 Starting in macOS 14.4+, Apple treats Wi-Fi SSIDs and BSSIDs as location data. Bare CLI binaries cannot receive or persist macOS Location Services permissions cleanly, so `CoreWLAN` redacts SSIDs/BSSIDs to `nil` when run outside a signed `.app` bundle.
