@@ -26,7 +26,13 @@ Watch mode (refreshes every 2 seconds by default):
 
 ```bash
 ./build/WifiTool.app/Contents/MacOS/wifitool --watch
-./build/WifiTool.app/Contents/MacOS/wifitool --watch 1 --sort ssid
+./build/WifiTool.app/Contents/MacOS/wifitool --watch 1 --sort ap
+```
+
+Inspect raw 802.11 Information Elements (useful for checking vendor-specific `0xdd` AP name broadcasts, e.g., UniFi's **Settings → WiFi → [SSID] → Show AP Name in Beacon**):
+
+```bash
+./build/WifiTool.app/Contents/MacOS/wifitool --dump-ies
 ```
 
 Show CLI options:

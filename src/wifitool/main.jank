@@ -15,16 +15,18 @@
   (println "  wifitool [options]")
   (println)
   (println "Options:")
-  (println "  --watch [SEC]           Refresh continuously every SEC seconds (default: 2)")
-  (println "  --sort rssi|ssid|channel Sort networks by field (default: rssi)")
-  (println "  --no-color              Disable ANSI color output")
-  (println "  -h, --help              Show this help message"))
+  (println "  --watch [SEC]              Refresh continuously every SEC seconds (default: 2)")
+  (println "  --sort rssi|ssid|ap|channel Sort networks by field (default: rssi)")
+  (println "  --dump-ies                 Print raw 802.11 Information Elements per network")
+  (println "  --no-color                 Disable ANSI color output")
+  (println "  -h, --help                 Show this help message"))
 
 (defn parse-args [args]
   (loop [xs (seq args)
          opts {:watch? false
                :interval 2
                :sort :rssi
+               :dump-ies? false
                :color? true
                :help? false
                :error nil}]
@@ -39,6 +41,9 @@
           (= arg "--no-color")
           (recur rest-xs (assoc opts :color? false))
 
+          (= arg "--dump-ies")
+          (recur rest-xs (assoc opts :dump-ies? true))
+
           (= arg "--watch")
           (let [maybe-sec (first rest-xs)
                 parsed (when (and maybe-sec (not (str/starts-with? maybe-sec "-")))
@@ -51,7 +56,7 @@
 
           (= arg "--sort")
           (let [field (first rest-xs)]
-            (if (#{"rssi" "ssid" "channel"} field)
+            (if (#{"rssi" "ssid" "ap" "channel"} field)
               (recur (next rest-xs) (assoc opts :sort (keyword field)))
               (assoc opts :error (str "Invalid --sort value: " (or field "<missing>")))))
 
@@ -96,6 +101,7 @@
                :name (str (.-name ci))
                :ssid (str (.-ssid ci))
                :bssid (str (.-bssid ci))
+               :ap-name (str (.-ap_name ci))
                :rssi (long (.-rssi ci))
                :noise (long (.-noise ci))
                :tx-rate (double (.-tx_rate ci))
@@ -107,17 +113,30 @@
                    (if (< i n)
                      (let [net (.at nets-vec (cpp/cast cpp/size_t i))
                            rssi (long (.-rssi net))
-                           noise (long (.-noise net))]
+                           noise (long (.-noise net))
+                           ies-vec (.-ies net)
+                           ie-count (long (.size ies-vec))
+                           ies (loop [j 0
+                                      ie-acc []]
+                                 (if (< j ie-count)
+                                   (let [ie (.at ies-vec (cpp/cast cpp/size_t j))]
+                                     (recur (inc j)
+                                            (conj ie-acc {:id (int (.-id ie))
+                                                          :hex (str (.-hex ie))
+                                                          :ascii (str (.-ascii ie))})))
+                                   ie-acc))]
                        (recur (inc i)
                               (conj acc {:ssid (str (.-ssid net))
                                          :bssid (str (.-bssid net))
+                                         :ap-name (str (.-ap_name net))
                                          :rssi rssi
                                          :noise noise
                                          :snr (when (not (zero? noise)) (- rssi noise))
                                          :channel (long (.-channel net))
                                          :band (str (.-band net))
                                          :width-mhz (int (.-width_mhz net))
-                                         :connected? (boolean (.-connected net))})))
+                                         :connected? (boolean (.-connected net))
+                                         :ies ies})))
                      acc))]
     {:ok? ok?
      :error err
@@ -129,6 +148,9 @@
     :ssid (sort-by (fn [n] [(str/lower-case (if (empty? (:ssid n)) "~" (:ssid n)))
                             (- (:rssi n))])
                    networks)
+    :ap (sort-by (fn [n] [(str/lower-case (if (empty? (:ap-name n)) "~" (:ap-name n)))
+                          (- (:rssi n))])
+                 networks)
     :channel (sort-by (fn [n] [(:channel n) (- (:rssi n))]) networks)
     (sort-by (fn [n] [(- (:rssi n)) (:ssid n)]) networks)))
 
@@ -178,7 +200,10 @@
                                      (ansi color? "31" "OFF"))
                       " | Ch: " (:channel iface)
                       " | Tx: " (format "{:.1f}" (:tx-rate iface)) " Mbps"))
-        (println (str "Connected: " ssid-disp " (" bssid-disp ")"
+        (println (str "Connected: " ssid-disp
+                      (when (not (empty? (:ap-name iface)))
+                        (str " [" (:ap-name iface) "]"))
+                      " (" bssid-disp ")"
                       " | RSSI: " (:rssi iface) " dBm"
                       " | Noise: " (:noise iface) " dBm"
                       (when iface-snr (str " | SNR: " iface-snr " dB"))))
@@ -186,15 +211,16 @@
     (if-not (:ok? scan)
       (println (ansi color? "31" (str "Scan failed: " (:error scan))))
       (do
-        (println (ansi color? "1" (format "  {:<28} {:<18} {:>6} {:>6} {:>5} {:<7} {:>4} {:<6} {:<6}"
-                                          "SSID" "BSSID" "RSSI" "NOISE" "SNR" "SIGNAL" "CH" "BAND" "WIDTH")))
-        (println (apply str (repeat 94 "-")))
+        (println (ansi color? "1" (format "  {:<28} {:<18} {:<18} {:>6} {:>6} {:>5} {:<7} {:>4} {:<6} {:<6}"
+                                          "SSID" "BSSID" "AP NAME" "RSSI" "NOISE" "SNR" "SIGNAL" "CH" "BAND" "WIDTH")))
+        (println (apply str (repeat 113 "-")))
         (if (empty? networks)
           (println "  (no networks found)")
           (doseq [net networks]
             (let [marker (if (:connected? net) (ansi color? "32" "*") " ")
                   ssid (truncate-str (if (empty? (:ssid net)) "<hidden/redacted>" (:ssid net)) 28)
                   bssid (if (empty? (:bssid net)) "<redacted>" (:bssid net))
+                  ap-name (truncate-str (if (empty? (:ap-name net)) "-" (:ap-name net)) 18)
                   rssi-str (format "{:>6}" (:rssi net))
                   noise-str (format "{:>6}" (:noise net))
                   snr-str (format-snr (:snr net))
@@ -205,6 +231,7 @@
               (println (str marker " "
                             (format "{:<28}" ssid) " "
                             (format "{:<18}" bssid) " "
+                            (format "{:<18}" ap-name) " "
                             (ansi color? (rssi-color-code (:rssi net)) rssi-str) " "
                             noise-str " "
                             snr-str " "
@@ -213,7 +240,24 @@
                             band-str " "
                             width-str)))))
         (println)
-        (println (str "Found " (count networks) " network(s). * = current connection"))))))
+        (println (str "Found " (count networks) " network(s). * = current connection"))
+        (when (:dump-ies? opts)
+          (println)
+          (println (ansi color? "1" "802.11 Information Elements:"))
+          (doseq [net networks]
+            (let [ssid (if (empty? (:ssid net)) "<hidden/redacted>" (:ssid net))
+                  bssid (if (empty? (:bssid net)) "<redacted>" (:bssid net))
+                  ap (if (empty? (:ap-name net)) "" (str " [" (:ap-name net) "]"))]
+              (println (str (ansi color? "1;36" (str ssid ap)) " (" bssid ", ch " (:channel net) "):"))
+              (if (empty? (:ies net))
+                (println "  (no IE data)")
+                (doseq [ie (:ies net)]
+                  (let [id (:id ie)
+                        line (format "  IE 0x{:02x} ({:>3}): {}  |{}|"
+                                     id id (:hex ie) (:ascii ie))]
+                    (if (or (= id 0xdd) (= id 0x85))
+                      (println (ansi color? "33" line))
+                      (println line))))))))))))
 
 (defn -main [& args]
   (let [opts (parse-args args)]
