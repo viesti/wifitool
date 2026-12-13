@@ -251,6 +251,10 @@ case "$cmd" in
     build_app
     ;;
 
+  bridge)
+    build_bridge
+    ;;
+
   release)
     export SIGN_IDENTITY="${SIGN_IDENTITY:--}"
     build_app
@@ -268,7 +272,7 @@ case "$cmd" in
     ;;
 
   *)
-    echo "Usage: $0 [app | release | test | run [args...]]" >&2
+    echo "Usage: $0 [app | bridge | release | test | run [args...]]" >&2
     exit 1
     ;;
 esac

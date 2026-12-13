@@ -82,6 +82,36 @@ Run IE parser unit tests:
 ./build.sh test
 ```
 
+## Development (Babashka & nREPL)
+
+If [Babashka](https://babashka.org/) (`bb`) is installed, [bb.edn](bb.edn) provides tasks for building, testing, and starting a jank nREPL session:
+
+```bash
+bb tasks       # list available tasks (build, scan, test, release, nrepl, repl, clean)
+bb test        # run clojure.test unit tests
+bb build       # build and sign build/WifiTool.app
+bb scan --sort ap
+```
+
+Start a headless nREPL server (writes `.nrepl-port` for CIDER, Conjure, or Calva) or an interactive terminal REPL:
+
+```bash
+bb nrepl       # or: bb nrepl 7888  (add -v for verbose nREPL logging)
+bb repl        # interactive terminal jank REPL + nREPL server
+```
+
+Example REPL evaluation once connected:
+
+```clojure
+(require '[wifitool.ie :as ie]
+         '[wifitool.main :as main]
+         '[clojure.test :as t]
+         '[wifitool.ie-test])
+
+(t/run-tests 'wifitool.ie-test)
+(main/read-scan)
+```
+
 ## Troubleshooting Location Services
 
 - On first launch of `./build/WifiTool.app/Contents/MacOS/wifitool`, macOS should prompt to allow Location Services for **WifiTool**.

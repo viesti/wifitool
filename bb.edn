@@ -1,0 +1,110 @@
+{:paths ["src" "test"]
+ :tasks
+ {:init (do
+          (require '[babashka.fs :as fs]
+                   '[babashka.process :refer [exec shell]])
+
+          (def jank-common-args
+            ["--module-path" "src:test"
+             "-I" "native"
+             "-L" "build"
+             "-l" "wifi_bridge"
+             "--framework" "CoreWLAN"
+             "--framework" "CoreLocation"
+             "--framework" "Foundation"
+             "--framework" "AppKit"])
+
+          (defn jank-env []
+            (let [existing (System/getenv "DYLD_LIBRARY_PATH")]
+              {"DYLD_LIBRARY_PATH" (if (seq existing)
+                                     (str "build:" existing)
+                                     "build")}))
+
+          (defn parse-nrepl-args [args]
+            (loop [xs (seq args)
+                   opts {:port nil :verbose? false}]
+              (if-not xs
+                opts
+                (let [arg (first xs)
+                      rest-xs (next xs)]
+                  (cond
+                    (or (= arg "-v") (= arg "--verbose"))
+                    (recur rest-xs (assoc opts :verbose? true))
+
+                    (or (= arg "-p") (= arg "--port"))
+                    (let [p (first rest-xs)]
+                      (when-not (and p (re-matches (re-pattern "\\d+") p))
+                        (binding [*out* *err*]
+                          (println (str "Invalid port for " arg ": " (or p "<missing>"))))
+                        (System/exit 1))
+                      (recur (next rest-xs) (assoc opts :port p)))
+
+                    (re-matches (re-pattern "\\d+") arg)
+                    (recur rest-xs (assoc opts :port arg))
+
+                    :else
+                    (do
+                      (binding [*out* *err*]
+                        (println (str "Unknown nrepl/repl option: " arg)))
+                      (System/exit 1))))))))
+
+  bridge
+  {:doc "Compile native Objective-C++ bridge (build/libwifi_bridge.dylib)"
+   :task (shell "./build.sh" "bridge")}
+
+  build
+  {:doc "Build and sign self-contained build/WifiTool.app"
+   :task (shell "./build.sh" "app")}
+
+  release
+  {:doc "Build portable ad-hoc-signed release zip + sha256"
+   :task (shell "./build.sh" "release")}
+
+  scan
+  {:doc "Run built WifiTool.app (builds first if missing); forwards CLI args"
+   :task (let [args (if (= "--" (first *command-line-args*))
+                      (next *command-line-args*)
+                      *command-line-args*)]
+           (when-not (fs/exists? "build/WifiTool.app/Contents/MacOS/wifitool")
+             (shell "./build.sh" "app"))
+           (apply shell "./build/WifiTool.app/Contents/MacOS/wifitool" args))}
+
+  run
+  {:doc "Run wifitool.main via jank JIT (SSID/BSSID redacted outside .app)"
+   :override-builtin true
+   :task (let [args (if (= "--" (first *command-line-args*))
+                      (next *command-line-args*)
+                      *command-line-args*)]
+           (apply shell "./build.sh" "run" args))}
+
+  test
+  {:doc "Run clojure.test unit tests"
+   :task (shell "./build.sh" "test")}
+
+  nrepl
+  {:doc "Start headless jank nREPL server (writes .nrepl-port); optional port or -p <port> [-v]"
+   :depends [bridge]
+   :task (let [{:keys [port verbose?]} (parse-nrepl-args *command-line-args*)
+               cmd (cond-> ["jank"]
+                     true (into jank-common-args)
+                     port (into ["-p" port])
+                     true (into ["run-main" "jank.nrepl.server.core"])
+                     verbose? (into ["--" "--verbose"]))]
+           (apply shell {:extra-env (jank-env)} cmd))}
+
+  repl
+  {:doc "Start interactive terminal jank REPL + nREPL server; optional port or -p <port>"
+   :override-builtin true
+   :depends [bridge]
+   :task (let [{:keys [port]} (parse-nrepl-args *command-line-args*)
+               cmd (cond-> ["jank"]
+                     true (into jank-common-args)
+                     port (into ["-p" port])
+                     true (conj "repl"))]
+           (apply exec {:extra-env (jank-env)} cmd))}
+
+  clean
+  {:doc "Remove build/ and .nrepl-port"
+   :task (do
+           (fs/delete-tree "build")
+           (fs/delete-if-exists ".nrepl-port"))}}}
