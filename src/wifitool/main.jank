@@ -1,5 +1,6 @@
 (ns wifitool.main
-  (:require [clojure.string :as str])
+  (:require [clojure.string :as str]
+            [wifitool.ie :as ie])
   (:include "wifi_bridge.hpp"))
 
 (def auth-authorized 0)
@@ -96,16 +97,6 @@
         ok? (boolean (.-ok res))
         err (str (.-error res))
         ci (.-iface res)
-        iface {:available? (boolean (.-available ci))
-               :power-on? (boolean (.-power_on ci))
-               :name (str (.-name ci))
-               :ssid (str (.-ssid ci))
-               :bssid (str (.-bssid ci))
-               :ap-name (str (.-ap_name ci))
-               :rssi (long (.-rssi ci))
-               :noise (long (.-noise ci))
-               :tx-rate (double (.-tx_rate ci))
-               :channel (long (.-channel ci))}
         nets-vec (.-networks res)
         n (long (.size nets-vec))
         networks (loop [i 0
@@ -114,21 +105,20 @@
                      (let [net (.at nets-vec (cpp/cast cpp/size_t i))
                            rssi (long (.-rssi net))
                            noise (long (.-noise net))
-                           ies-vec (.-ies net)
-                           ie-count (long (.size ies-vec))
-                           ies (loop [j 0
-                                      ie-acc []]
-                                 (if (< j ie-count)
-                                   (let [ie (.at ies-vec (cpp/cast cpp/size_t j))]
-                                     (recur (inc j)
-                                            (conj ie-acc {:id (int (.-id ie))
-                                                          :hex (str (.-hex ie))
-                                                          :ascii (str (.-ascii ie))})))
-                                   ie-acc))]
+                           ie-vec (.-ie_bytes net)
+                           ie-len (long (.size ie-vec))
+                           ie-bytes (loop [j 0
+                                           bs []]
+                                      (if (< j ie-len)
+                                        (recur (inc j)
+                                               (conj bs (bit-and (int (.at ie-vec (cpp/cast cpp/size_t j))) 0xff)))
+                                        bs))
+                           ies (ie/parse-tlv ie-bytes)
+                           ap-name (or (ie/extract-ap-name ies) "")]
                        (recur (inc i)
                               (conj acc {:ssid (str (.-ssid net))
                                          :bssid (str (.-bssid net))
-                                         :ap-name (str (.-ap_name net))
+                                         :ap-name ap-name
                                          :rssi rssi
                                          :noise noise
                                          :snr (when (not (zero? noise)) (- rssi noise))
@@ -137,7 +127,19 @@
                                          :width-mhz (int (.-width_mhz net))
                                          :connected? (boolean (.-connected net))
                                          :ies ies})))
-                     acc))]
+                     acc))
+        connected-ap (or (some #(when (:connected? %) (not-empty (:ap-name %))) networks)
+                         "")
+        iface {:available? (boolean (.-available ci))
+               :power-on? (boolean (.-power_on ci))
+               :name (str (.-name ci))
+               :ssid (str (.-ssid ci))
+               :bssid (str (.-bssid ci))
+               :ap-name connected-ap
+               :rssi (long (.-rssi ci))
+               :noise (long (.-noise ci))
+               :tx-rate (double (.-tx_rate ci))
+               :channel (long (.-channel ci))}]
     {:ok? ok?
      :error err
      :iface iface
@@ -253,8 +255,12 @@
                 (println "  (no IE data)")
                 (doseq [ie (:ies net)]
                   (let [id (:id ie)
-                        line (format "  IE 0x{:02x} ({:>3}): {}  |{}|"
-                                     id id (:hex ie) (:ascii ie))]
+                        label (ie/describe-ie ie)
+                        label-str (if label (str " [" label "]") "")
+                        line (format "  IE 0x{:02x} ({:>3}){}: {}  |{}|"
+                                     id id label-str
+                                     (ie/bytes->hex (:data ie))
+                                     (ie/bytes->ascii (:data ie)))]
                     (if (or (= id 0xdd) (= id 0x85))
                       (println (ansi color? "33" line))
                       (println line))))))))))))

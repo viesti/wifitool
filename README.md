@@ -76,6 +76,12 @@ Fast JIT development loop (note: SSIDs/BSSIDs will be redacted when running outs
 ./build.sh run -- --sort channel
 ```
 
+Run IE parser unit tests:
+
+```bash
+./build.sh test
+```
+
 ## Troubleshooting Location Services
 
 - On first launch of `./build/WifiTool.app/Contents/MacOS/wifitool`, macOS should prompt to allow Location Services for **WifiTool**.

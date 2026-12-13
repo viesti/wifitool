@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -14,19 +15,12 @@ enum class AuthStatus : int {
   NoAppBundle = 4,
 };
 
-struct InfoElement {
-  int id{};
-  std::string hex{};
-  std::string ascii{};
-};
-
 struct InterfaceInfo {
   bool available{};
   bool power_on{};
   std::string name{};
   std::string ssid{};
   std::string bssid{};
-  std::string ap_name{};
   long rssi{};
   long noise{};
   double tx_rate{};
@@ -36,14 +30,13 @@ struct InterfaceInfo {
 struct NetworkInfo {
   std::string ssid{};
   std::string bssid{};
-  std::string ap_name{};
   long rssi{};
   long noise{};
   long channel{};
   std::string band{};
   int width_mhz{};
   bool connected{};
-  std::vector<InfoElement> ies{};
+  std::vector<uint8_t> ie_bytes{};
 };
 
 struct ScanResult {

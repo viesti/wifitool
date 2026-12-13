@@ -1,0 +1,72 @@
+(ns wifitool.ie-test
+  (:require [clojure.test :refer [deftest is testing run-tests successful?]]
+            [wifitool.ie :as ie]))
+
+(defn str->bytes [s]
+  (mapv #(bit-and (int %) 0xff) s))
+
+(deftest parse-tlv-test
+  (testing "parses multiple TLV records including vendor-specific OUI"
+    (let [frame (vec (concat
+                      [0x00 0x04] (str->bytes "test")
+                      [0x03 0x01 0x0b]
+                      [0xdd 0x09 0x00 0x15 0x6d 0x01] (str->bytes "AP-01")))
+          ies (ie/parse-tlv frame)]
+      (is (= 3 (count ies)))
+      (is (= {:id 0x00 :len 4 :data (str->bytes "test")} (nth ies 0)))
+      (is (= {:id 0x03 :len 1 :data [0x0b]} (nth ies 1)))
+      (is (= 0xdd (:id (nth ies 2))))
+      (is (= [0x00 0x15 0x6d] (:oui (nth ies 2))))))
+
+  (testing "handles empty and truncated frames safely"
+    (is (= [] (ie/parse-tlv [])))
+    (is (= [] (ie/parse-tlv [0xdd])))
+    (is (= [{:id 0x03 :len 1 :data [0x06]}]
+           (ie/parse-tlv [0x03 0x01 0x06 0xdd 0x10 0x00 0x15])))))
+
+(deftest ubiquiti-ap-name-test
+  (testing "extracts Ubiquiti 00:15:6d subtype 0x01 AP name"
+    (let [frame (vec (concat
+                      [0xdd 0x13 0x00 0x15 0x6d 0x00 0x01 0x01 0x00 0x01 0x02 0x37 0xe5 0x81 0x06 0xfc 0xec 0xda 0x3a 0xf5 0x16]
+                      [0xdd 0x12 0x00 0x15 0x6d 0x01] (str->bytes "Makkarintukari")))
+          ies (ie/parse-tlv frame)]
+      (is (nil? (ie/ie->ap-name (first ies))))
+      (is (= "Makkarintukari" (ie/extract-ap-name ies)))))
+
+  (testing "decodes UTF-8 AP names"
+    (let [utf8-bytes [0xc3 0x84 0xc3 0xa4 0x6b 0x6b 0xc3 0xb6 0x73 0x65 0x74]
+          frame (vec (concat [0xdd (+ 4 (count utf8-bytes)) 0x00 0x15 0x6d 0x01] utf8-bytes))]
+      (is (= "Ääkköset" (ie/extract-ap-name (ie/parse-tlv frame)))))))
+
+(deftest other-vendor-ap-names-test
+  (testing "Cisco CCX 0x85"
+    (let [payload (vec (concat (repeat 10 0x00)
+                               (str->bytes "Cisco-AP-1")
+                               (repeat 6 0x00)))
+          frame (vec (concat [0x85 (count payload)] payload))]
+      (is (= "Cisco-AP-1" (ie/extract-ap-name (ie/parse-tlv frame))))))
+
+  (testing "Aruba, Mist, and Ruckus"
+    (is (= "Aruba-AP"
+           (ie/extract-ap-name
+            (ie/parse-tlv (vec (concat [0xdd 13 0x00 0x0b 0x86 0x01 0x03] (str->bytes "Aruba-AP")))))))
+    (is (= "Mist-AP"
+           (ie/extract-ap-name
+            (ie/parse-tlv (vec (concat [0xdd 11 0x5c 0x5b 0x35 0x01] (str->bytes "Mist-AP")))))))
+    (is (= "Ruckus-AP"
+           (ie/extract-ap-name
+            (ie/parse-tlv (vec (concat [0xdd 13 0x00 0x13 0x92 0x03] (str->bytes "Ruckus-AP")))))))))
+
+(deftest formatting-and-labels-test
+  (is (= "00 15 6d 01" (ie/bytes->hex [0x00 0x15 0x6d 0x01])))
+  (is (= "..m." (ie/bytes->ascii [0x00 0x15 0x6d 0x01])))
+  (is (= "Vendor Specific / Ubiquiti"
+         (ie/describe-ie {:id 0xdd :oui [0x00 0x15 0x6d]})))
+  (is (= "RSN"
+         (ie/describe-ie {:id 0x30})))
+  (is (nil? (ie/describe-ie {:id 0x99}))))
+
+(defn -main [& _args]
+  (let [summary (run-tests 'wifitool.ie-test)]
+    (when-not (successful? summary)
+      (cpp/exit (cpp/int. 1)))))

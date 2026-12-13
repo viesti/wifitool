@@ -7,7 +7,6 @@
 
 #include <chrono>
 #include <cstdint>
-#include <cstdio>
 #include <thread>
 
 @interface WifiToolLocationDelegate : NSObject <CLLocationManagerDelegate>
@@ -92,125 +91,6 @@ int format_width_mhz(CWChannel *ch) {
     return 160;
   default:
     return 0;
-  }
-}
-
-std::string hex_string(const uint8_t *data, size_t len) {
-  std::string out;
-  out.reserve(len * 3);
-  char buf[4];
-  for (size_t i = 0; i < len; ++i) {
-    if (i > 0) {
-      out.push_back(' ');
-    }
-    std::snprintf(buf, sizeof(buf), "%02x", data[i]);
-    out.append(buf);
-  }
-  return out;
-}
-
-std::string ascii_preview(const uint8_t *data, size_t len) {
-  std::string out;
-  out.reserve(len);
-  for (size_t i = 0; i < len; ++i) {
-    uint8_t c = data[i];
-    out.push_back((c >= 0x20 && c <= 0x7e) ? static_cast<char>(c) : '.');
-  }
-  return out;
-}
-
-std::string extract_clean_string(const uint8_t *data, size_t len) {
-  if (!data || len == 0) {
-    return {};
-  }
-  size_t actual_len = 0;
-  while (actual_len < len && data[actual_len] != 0) {
-    ++actual_len;
-  }
-  while (actual_len > 0 &&
-         (data[actual_len - 1] == ' ' || data[actual_len - 1] == '\t' ||
-          data[actual_len - 1] == '\r' || data[actual_len - 1] == '\n')) {
-    --actual_len;
-  }
-  if (actual_len == 0) {
-    return {};
-  }
-  for (size_t i = 0; i < actual_len; ++i) {
-    uint8_t c = data[i];
-    if (c < 0x20 || c == 0x7f) {
-      return {};
-    }
-  }
-  return std::string(reinterpret_cast<const char *>(data), actual_len);
-}
-
-std::string ap_name_from_ie(uint8_t eid, const uint8_t *payload, size_t elen) {
-  if (!payload || elen == 0) {
-    return {};
-  }
-
-  // Cisco CCX AP Name IE (0x85 / 133): 16-byte AP name starting at offset 10
-  if (eid == 0x85 && elen >= 26) {
-    return extract_clean_string(payload + 10, 16);
-  }
-
-  // Vendor-Specific IE (0xDD / 221)
-  if (eid == 0xDD && elen >= 4) {
-    // Ubiquiti OUI 00:15:6d, subtype 0x01: "Show AP Name in Beacon"
-    if (payload[0] == 0x00 && payload[1] == 0x15 && payload[2] == 0x6d &&
-        elen > 4 && payload[3] == 0x01) {
-      return extract_clean_string(payload + 4, elen - 4);
-    }
-
-    // Aruba OUI 00:0b:86
-    if (payload[0] == 0x00 && payload[1] == 0x0b && payload[2] == 0x86 &&
-        elen > 5 && payload[3] == 0x01 && payload[4] == 0x03) {
-      return extract_clean_string(payload + 5, elen - 5);
-    }
-
-    // Mist OUI 5c:5b:35
-    if (payload[0] == 0x5c && payload[1] == 0x5b && payload[2] == 0x35 &&
-        elen > 4 && payload[3] == 0x01) {
-      return extract_clean_string(payload + 4, elen - 4);
-    }
-
-    // Ruckus OUI 00:13:92
-    if (payload[0] == 0x00 && payload[1] == 0x13 && payload[2] == 0x92 &&
-        elen > 4 && payload[3] == 0x03) {
-      return extract_clean_string(payload + 4, elen - 4);
-    }
-  }
-
-  return {};
-}
-
-void parse_ies(NSData *ie_data, std::vector<InfoElement> &out_ies, std::string &out_ap_name) {
-  if (!ie_data || [ie_data length] == 0) {
-    return;
-  }
-  const uint8_t *bytes = static_cast<const uint8_t *>([ie_data bytes]);
-  const size_t total_len = static_cast<size_t>([ie_data length]);
-  size_t pos = 0;
-
-  while (pos + 2 <= total_len) {
-    uint8_t eid = bytes[pos];
-    uint8_t elen = bytes[pos + 1];
-    if (pos + 2 + elen > total_len) {
-      break;
-    }
-    const uint8_t *payload = bytes + pos + 2;
-
-    InfoElement ie{};
-    ie.id = static_cast<int>(eid);
-    ie.hex = hex_string(payload, elen);
-    ie.ascii = ascii_preview(payload, elen);
-    out_ies.push_back(std::move(ie));
-
-    if (out_ap_name.empty()) {
-      out_ap_name = ap_name_from_ie(eid, payload, elen);
-    }
-
-    pos += 2 + elen;
   }
 }
 
@@ -311,9 +191,10 @@ ScanResult scan_networks() {
           info.connected = false;
         }
 
-        parse_ies([net informationElementData], info.ies, info.ap_name);
-        if (info.connected && !info.ap_name.empty() && res.iface.ap_name.empty()) {
-          res.iface.ap_name = info.ap_name;
+        NSData *ieData = [net informationElementData];
+        if (ieData && [ieData length] > 0) {
+          const uint8_t *raw = static_cast<const uint8_t *>([ieData bytes]);
+          info.ie_bytes.assign(raw, raw + [ieData length]);
         }
 
         res.networks.push_back(std::move(info));

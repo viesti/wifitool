@@ -263,8 +263,12 @@ case "$cmd" in
     echo "Checksum:         $zip_path.sha256"
     ;;
 
+  test)
+    jank --module-path src:test run-main wifitool.ie-test
+    ;;
+
   *)
-    echo "Usage: $0 [app | release | run [args...]]" >&2
+    echo "Usage: $0 [app | release | test | run [args...]]" >&2
     exit 1
     ;;
 esac

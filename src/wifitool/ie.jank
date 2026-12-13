@@ -1,0 +1,134 @@
+(ns wifitool.ie
+  (:require [clojure.string :as str])
+  (:include "string"))
+
+(def ie-labels
+  {0x00 "SSID"
+   0x01 "Supported Rates"
+   0x03 "DS Parameter"
+   0x05 "TIM"
+   0x07 "Country"
+   0x0b "BSS Load"
+   0x20 "Power Constraint"
+   0x23 "TPC Report"
+   0x2a "ERP"
+   0x2d "HT Capabilities"
+   0x30 "RSN"
+   0x32 "Extended Supported Rates"
+   0x3d "HT Operation"
+   0x46 "RM Enabled Capabilities"
+   0x4a "Overlapping BSS Scan"
+   0x7f "Extended Capabilities"
+   0x85 "Cisco CCX"
+   0xbf "VHT Capabilities"
+   0xc0 "VHT Operation"
+   0xc3 "VHT Tx Power Envelope"
+   0xdd "Vendor Specific"
+   0xff "Extension"})
+
+(def oui-labels
+  {[0x00 0x15 0x6d] "Ubiquiti"
+   [0x00 0x50 0xf2] "Microsoft/WMM"
+   [0x8c 0xfd 0xf0] "Qualcomm"
+   [0x00 0x03 0x7f] "Atheros"
+   [0x00 0x0b 0x86] "Aruba"
+   [0x5c 0x5b 0x35] "Mist"
+   [0x00 0x13 0x92] "Ruckus"})
+
+(defn parse-tlv
+  "Parse raw 802.11 Information Element bytes into a vector of {:id :len :data :oui?} maps."
+  [bytes]
+  (let [v (if (vector? bytes) bytes (vec bytes))
+        total (count v)]
+    (loop [pos 0
+           acc []]
+      (if (< (- total pos) 2)
+        acc
+        (let [eid (bit-and (int (nth v pos)) 0xff)
+              elen (bit-and (int (nth v (inc pos))) 0xff)
+              start (+ pos 2)
+              end (+ start elen)]
+          (if (> end total)
+            acc
+            (let [data (subvec v start end)
+                  entry (cond-> {:id eid :len elen :data data}
+                          (and (= eid 0xdd) (>= elen 3))
+                          (assoc :oui (subvec data 0 3)))]
+              (recur end (conj acc entry)))))))))
+
+(defn bytes->hex [bs]
+  (str/join " " (map #(format "{:02x}" (bit-and (int %) 0xff)) bs)))
+
+(defn bytes->ascii [bs]
+  (apply str (map (fn [b]
+                    (let [u (bit-and (int b) 0xff)]
+                      (if (and (>= u 0x20) (<= u 0x7e))
+                        (char u)
+                        ".")))
+                  bs)))
+
+(defn bytes->utf8 [bs]
+  (let [out (cpp/std.string.)]
+    (doseq [b bs]
+      (.push_back out (cpp/cast cpp/char (int (bit-and (int b) 0xff)))))
+    (str out)))
+
+(defn bytes->clean-string [bs]
+  (let [trimmed-null (vec (take-while #(not (zero? (bit-and (int %) 0xff))) bs))]
+    (when (and (seq trimmed-null)
+               (every? (fn [b]
+                         (let [u (bit-and (int b) 0xff)]
+                           (and (>= u 0x20) (not= u 0x7f))))
+                       trimmed-null))
+      (let [s (str/trimr (bytes->utf8 trimmed-null))]
+        (when-not (str/blank? s)
+          s)))))
+
+(defn ie->ap-name [{:keys [id data oui]}]
+  (cond
+    ;; Cisco CCX AP Name IE (0x85 / 133): 16-byte AP name at offset 10
+    (and (= id 0x85) (>= (count data) 26))
+    (bytes->clean-string (subvec data 10 26))
+
+    (= id 0xdd)
+    (cond
+      ;; Ubiquiti OUI 00:15:6d, subtype 0x01: "Show AP Name in Beacon"
+      (and (= oui [0x00 0x15 0x6d])
+           (> (count data) 4)
+           (= (nth data 3) 0x01))
+      (bytes->clean-string (subvec data 4))
+
+      ;; Aruba OUI 00:0b:86
+      (and (= oui [0x00 0x0b 0x86])
+           (> (count data) 5)
+           (= (nth data 3) 0x01)
+           (= (nth data 4) 0x03))
+      (bytes->clean-string (subvec data 5))
+
+      ;; Mist OUI 5c:5b:35
+      (and (= oui [0x5c 0x5b 0x35])
+           (> (count data) 4)
+           (= (nth data 3) 0x01))
+      (bytes->clean-string (subvec data 4))
+
+      ;; Ruckus OUI 00:13:92
+      (and (= oui [0x00 0x13 0x92])
+           (> (count data) 4)
+           (= (nth data 3) 0x03))
+      (bytes->clean-string (subvec data 4))
+
+      :else nil)
+
+    :else nil))
+
+(defn extract-ap-name [ies]
+  (some ie->ap-name ies))
+
+(defn describe-ie [{:keys [id oui]}]
+  (let [tag-name (get ie-labels id)
+        vendor (when oui (get oui-labels oui))]
+    (cond
+      (and tag-name vendor) (str tag-name " / " vendor)
+      tag-name tag-name
+      vendor vendor
+      :else nil)))
