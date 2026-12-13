@@ -1,0 +1,241 @@
+(ns wifitool.main
+  (:require [clojure.string :as str])
+  (:include "wifi_bridge.hpp"))
+
+(def auth-authorized 0)
+(def auth-denied 1)
+(def auth-restricted 2)
+(def auth-not-determined 3)
+(def auth-no-app-bundle 4)
+
+(defn usage []
+  (println "wifitool - macOS Wi-Fi signal strength scanner (jank + CoreWLAN)")
+  (println)
+  (println "Usage:")
+  (println "  wifitool [options]")
+  (println)
+  (println "Options:")
+  (println "  --watch [SEC]           Refresh continuously every SEC seconds (default: 2)")
+  (println "  --sort rssi|ssid|channel Sort networks by field (default: rssi)")
+  (println "  --no-color              Disable ANSI color output")
+  (println "  -h, --help              Show this help message"))
+
+(defn parse-args [args]
+  (loop [xs (seq args)
+         opts {:watch? false
+               :interval 2
+               :sort :rssi
+               :color? true
+               :help? false
+               :error nil}]
+    (if-not xs
+      opts
+      (let [arg (first xs)
+            rest-xs (next xs)]
+        (cond
+          (or (= arg "-h") (= arg "--help"))
+          (recur rest-xs (assoc opts :help? true))
+
+          (= arg "--no-color")
+          (recur rest-xs (assoc opts :color? false))
+
+          (= arg "--watch")
+          (let [maybe-sec (first rest-xs)
+                parsed (when (and maybe-sec (not (str/starts-with? maybe-sec "-")))
+                         (parse-long maybe-sec))]
+            (if parsed
+              (if (pos? parsed)
+                (recur (next rest-xs) (assoc opts :watch? true :interval parsed))
+                (assoc opts :error "Watch interval must be a positive integer"))
+              (recur rest-xs (assoc opts :watch? true))))
+
+          (= arg "--sort")
+          (let [field (first rest-xs)]
+            (if (#{"rssi" "ssid" "channel"} field)
+              (recur (next rest-xs) (assoc opts :sort (keyword field)))
+              (assoc opts :error (str "Invalid --sort value: " (or field "<missing>")))))
+
+          :else
+          (assoc opts :error (str "Unknown option: " arg)))))))
+
+(defn ansi [color? code s]
+  (if color?
+    (str \u001b "[" code "m" s \u001b "[0m")
+    s))
+
+(defn rssi-color-code [rssi]
+  (cond
+    (>= rssi -55) "32"
+    (>= rssi -70) "33"
+    :else "31"))
+
+(defn signal-bar [rssi color?]
+  (let [filled (cond
+                 (>= rssi -50) 5
+                 (>= rssi -60) 4
+                 (>= rssi -70) 3
+                 (>= rssi -80) 2
+                 (>= rssi -90) 1
+                 :else 0)
+        bars (apply str (concat (repeat filled "█")
+                                (repeat (- 5 filled) "░")))]
+    (ansi color? (rssi-color-code rssi) bars)))
+
+(defn truncate-str [s max-len]
+  (if (> (count s) max-len)
+    (str (subs s 0 (- max-len 1)) "…")
+    s))
+
+(defn read-scan []
+  (let [res (cpp/wifitool.scan_networks)
+        ok? (boolean (.-ok res))
+        err (str (.-error res))
+        ci (.-iface res)
+        iface {:available? (boolean (.-available ci))
+               :power-on? (boolean (.-power_on ci))
+               :name (str (.-name ci))
+               :ssid (str (.-ssid ci))
+               :bssid (str (.-bssid ci))
+               :rssi (long (.-rssi ci))
+               :noise (long (.-noise ci))
+               :tx-rate (double (.-tx_rate ci))
+               :channel (long (.-channel ci))}
+        nets-vec (.-networks res)
+        n (long (.size nets-vec))
+        networks (loop [i 0
+                        acc []]
+                   (if (< i n)
+                     (let [net (.at nets-vec (cpp/cast cpp/size_t i))
+                           rssi (long (.-rssi net))
+                           noise (long (.-noise net))]
+                       (recur (inc i)
+                              (conj acc {:ssid (str (.-ssid net))
+                                         :bssid (str (.-bssid net))
+                                         :rssi rssi
+                                         :noise noise
+                                         :snr (when (not (zero? noise)) (- rssi noise))
+                                         :channel (long (.-channel net))
+                                         :band (str (.-band net))
+                                         :width-mhz (int (.-width_mhz net))
+                                         :connected? (boolean (.-connected net))})))
+                     acc))]
+    {:ok? ok?
+     :error err
+     :iface iface
+     :networks networks}))
+
+(defn sort-networks [sort-key networks]
+  (case sort-key
+    :ssid (sort-by (fn [n] [(str/lower-case (if (empty? (:ssid n)) "~" (:ssid n)))
+                            (- (:rssi n))])
+                   networks)
+    :channel (sort-by (fn [n] [(:channel n) (- (:rssi n))]) networks)
+    (sort-by (fn [n] [(- (:rssi n)) (:ssid n)]) networks)))
+
+(defn auth-notice [auth-status]
+  (cond
+    (= auth-status auth-no-app-bundle)
+    "Note: Running outside WifiTool.app; macOS redacts SSID/BSSID. Run ./build/WifiTool.app/Contents/MacOS/wifitool for full details."
+
+    (= auth-status auth-denied)
+    "Warning: Location Services denied. Enable WifiTool in System Settings > Privacy & Security > Location Services."
+
+    (= auth-status auth-restricted)
+    "Warning: Location Services restricted by system policy; SSID/BSSID may be redacted."
+
+    (= auth-status auth-not-determined)
+    "Note: Location Services authorization not granted yet; SSID/BSSID may be redacted until approved."
+
+    :else nil))
+
+(defn format-snr [snr]
+  (if snr
+    (format "{:>4}" snr)
+    "   -"))
+
+(defn format-width [w]
+  (if (pos? w)
+    (str w "MHz")
+    "-"))
+
+(defn render-scan [scan auth-status opts]
+  (let [color? (:color? opts)
+        iface (:iface scan)
+        networks (sort-networks (:sort opts) (:networks scan))
+        notice (auth-notice auth-status)]
+    (when notice
+      (println (ansi color? "33" notice))
+      (println))
+    (if-not (:available? iface)
+      (println (ansi color? "31" "No Wi-Fi interface found."))
+      (let [iface-snr (when (not (zero? (:noise iface)))
+                        (- (:rssi iface) (:noise iface)))
+            ssid-disp (if (empty? (:ssid iface)) "<redacted/none>" (:ssid iface))
+            bssid-disp (if (empty? (:bssid iface)) "<redacted/none>" (:bssid iface))]
+        (println (str (ansi color? "1;36" (str "Interface: " (:name iface)))
+                      " | Power: " (if (:power-on? iface)
+                                     (ansi color? "32" "ON")
+                                     (ansi color? "31" "OFF"))
+                      " | Ch: " (:channel iface)
+                      " | Tx: " (format "{:.1f}" (:tx-rate iface)) " Mbps"))
+        (println (str "Connected: " ssid-disp " (" bssid-disp ")"
+                      " | RSSI: " (:rssi iface) " dBm"
+                      " | Noise: " (:noise iface) " dBm"
+                      (when iface-snr (str " | SNR: " iface-snr " dB"))))
+        (println)))
+    (if-not (:ok? scan)
+      (println (ansi color? "31" (str "Scan failed: " (:error scan))))
+      (do
+        (println (ansi color? "1" (format "  {:<28} {:<18} {:>6} {:>6} {:>5} {:<7} {:>4} {:<6} {:<6}"
+                                          "SSID" "BSSID" "RSSI" "NOISE" "SNR" "SIGNAL" "CH" "BAND" "WIDTH")))
+        (println (apply str (repeat 94 "-")))
+        (if (empty? networks)
+          (println "  (no networks found)")
+          (doseq [net networks]
+            (let [marker (if (:connected? net) (ansi color? "32" "*") " ")
+                  ssid (truncate-str (if (empty? (:ssid net)) "<hidden/redacted>" (:ssid net)) 28)
+                  bssid (if (empty? (:bssid net)) "<redacted>" (:bssid net))
+                  rssi-str (format "{:>6}" (:rssi net))
+                  noise-str (format "{:>6}" (:noise net))
+                  snr-str (format-snr (:snr net))
+                  bar (signal-bar (:rssi net) color?)
+                  ch-str (format "{:>4}" (:channel net))
+                  band-str (format "{:<6}" (:band net))
+                  width-str (format "{:<6}" (format-width (:width-mhz net)))]
+              (println (str marker " "
+                            (format "{:<28}" ssid) " "
+                            (format "{:<18}" bssid) " "
+                            (ansi color? (rssi-color-code (:rssi net)) rssi-str) " "
+                            noise-str " "
+                            snr-str " "
+                            bar "  "
+                            ch-str " "
+                            band-str " "
+                            width-str)))))
+        (println)
+        (println (str "Found " (count networks) " network(s). * = current connection"))))))
+
+(defn -main [& args]
+  (let [opts (parse-args args)]
+    (cond
+      (:error opts)
+      (do
+        (println (str "Error: " (:error opts)))
+        (println)
+        (usage)
+        (cpp/exit (cpp/int. 1)))
+
+      (:help? opts)
+      (usage)
+
+      :else
+      (let [auth-status (int (cpp/wifitool.ensure_location_auth (cpp/int. 15000)))]
+        (if (:watch? opts)
+          (loop []
+            (print (str \u001b "[2J" \u001b "[H"))
+            (render-scan (read-scan) auth-status opts)
+            (println (str "Refreshing every " (:interval opts) "s (Ctrl-C to stop)..."))
+            (flush)
+            (cpp/wifitool.sleep_ms (cpp/int. (* (:interval opts) 1000)))
+            (recur))
+          (render-scan (read-scan) auth-status opts))))))
